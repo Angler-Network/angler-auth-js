@@ -188,9 +188,17 @@ await auth.registerPasskey({
 ```
 
 `registerPasskey` returns `recoveryCodes` for an account's first passkey: show them once. Under the strict
-policy a classical (non-ML-DSA) passkey signs in only together with TOTP, and `signInWithPasskey` throws
-`second_factor_required` for an account without it; sign in another way and use the passkey as the second
-step (`verifyMfaWithPasskey`). A dismissed prompt throws `passkey_cancelled`.
+policy any other sign-in then needs a second step: `verifyMfaWithPasskey`, or a code. A passkey signs in on its own and
+counts as two factors (`aal2`). A dismissed prompt throws `passkey_cancelled`.
+
+Turning on an authenticator app takes the first code of the app and a confirmation, so a stolen session can't do it:
+
+```ts
+const { uri } = await auth.setupTotp(); // show it as a QR code; the account's address is mailed a code
+const { recoveryCodes } = await auth.enableTotp(codeFromApp, { getConfirmationCode: () => prompt("Code from your email") });
+```
+
+An account without an address is asked for its passkey. A wrong mailed code throws `invalid_confirmation_code`.
 
 ### Step-up
 
@@ -204,7 +212,8 @@ await fetch("/api/payout-wallets/approve", { method: "POST", body: JSON.stringif
 ```
 
 `action` is 1 to 200 printable ASCII characters with no spaces. A proof lasts five minutes. The session does not
-change. An account without an authenticator app or a passkey can't step up (`invalid_code`, `no_passkeys`). Wrong
+change. An account without an authenticator app or a passkey can't step up (`invalid_code`, `no_passkeys`). A factor
+made less than a day ago gives no proof (`factor_too_new`, with `details.usableAt`). Wrong
 codes answer `invalid_code`, and a bad action answers `invalid_action`.
 
 ### Tokens
@@ -270,13 +279,13 @@ a cached key keeps working for 10 more minutes.
 `jwks_unavailable`, `ml_dsa_unsupported`. `tryVerifyToken` returns `null` for a token that is simply not
 valid and still throws the last two, where the answer is unknown.
 
-Only `EdDSA` (Ed25519, through WebCrypto) and `ML-DSA-65` are accepted. The key is picked by `kid` and its
+Only `ML-DSA-65` is accepted, unless `algorithms` names `EdDSA` (Ed25519, through WebCrypto) as well. The key is picked by `kid` and its
 `alg` must equal the header's, so `none`, `HS*` and a header that relabels a key do not verify.
 
 | Service `JWT_ALG` | Runs on |
 |---|---|
 | `EdDSA` | Anywhere with WebCrypto Ed25519: Node 22+, Deno, Workers, current browsers |
-| `ML-DSA-65` (default) | Node 24.7+ only, through `node:crypto`. Elsewhere `verifyToken` throws `ml_dsa_unsupported`; set `JWT_ALG=EdDSA` on the service |
+| `ML-DSA-65` (default) | Node 24.7+ only, through `node:crypto`. Elsewhere `verifyToken` throws `ml_dsa_unsupported`; set `JWT_ALG=EdDSA` on the service and `algorithms: ["EdDSA"]` here |
 
 `node:crypto` is loaded only when an ML-DSA-65 token arrives, so an EdDSA-only deployment never touches it.
 
@@ -391,7 +400,7 @@ export async function middleware(request: NextRequest) {
 export const config = { matcher: ["/dashboard/:path*"] };
 ```
 
-On the Edge runtime the JWT must be EdDSA (see above). `@angler/auth/next` does not import `next`.
+On the Edge runtime the JWT must be EdDSA (see above): pass `algorithms: ["EdDSA"]`. `@angler/auth/next` does not import `next`.
 
 ## PostgREST and supabase-js
 

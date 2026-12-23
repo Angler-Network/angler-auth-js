@@ -1,6 +1,6 @@
 import { AuthError } from "../errors.ts";
 import { getSessionToken, SESSION_COOKIE } from "../server/session.ts";
-import { createTokenVerifier } from "../server/verify.ts";
+import { createTokenVerifier, type TokenAlgorithm } from "../server/verify.ts";
 import type { AuthClaims } from "../types.ts";
 
 export { AuthError, isAuthError } from "../errors.ts";
@@ -32,6 +32,8 @@ export interface NextAuthOptions {
   /** Only for an http dev service, which names the cookie `angler_session`. */
   cookieName?: string;
   fetch?: typeof fetch;
+  /** As in `VerifyOptions`: default `["ML-DSA-65"]`. The Edge runtime needs `["EdDSA"]`, and the service with `JWT_ALG=EdDSA`. */
+  algorithms?: readonly TokenAlgorithm[];
   now?: () => number;
   /** Default 5000. */
   timeoutMs?: number;
@@ -89,6 +91,7 @@ export function createNextAuth(options: NextAuthOptions): NextAuth {
     ...(options.audience ? { audience: options.audience } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.now ? { now: options.now } : {}),
+    ...(options.algorithms ? { algorithms: options.algorithms } : {}),
   });
 
   async function getToken(source: CookieSource): Promise<string | null> {

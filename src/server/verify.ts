@@ -49,6 +49,11 @@ export interface VerifyOptions {
   /** Default `<issuer>/.well-known/jwks.json`. */
   jwksUrl?: string;
   fetch?: typeof fetch;
+  /**
+   * The signature algorithms to accept. Default `["ML-DSA-65"]`, the post-quantum one that the service signs with. Add
+   * `"EdDSA"` only for a service that runs with `JWT_ALG=EdDSA`: a verifier that accepts both is as strong as the weaker.
+   */
+  algorithms?: readonly TokenAlgorithm[];
   /** Allowed difference between this clock and the service's, for `exp` and `nbf`. Default 5. */
   clockToleranceSeconds?: number;
   /** How long a JWKS is used before it is fetched again. Default 300, the service's own cache-control. */
@@ -73,7 +78,8 @@ export interface TokenVerifier {
   tryVerify(jwt: string): Promise<AuthClaims | null>;
 }
 
-const ALGORITHMS: readonly string[] = ["EdDSA", "ML-DSA-65"];
+const ALGORITHMS: readonly TokenAlgorithm[] = ["EdDSA", "ML-DSA-65"];
+const DEFAULT_ALGORITHMS: readonly TokenAlgorithm[] = ["ML-DSA-65"];
 
 async function defaultLoadNodeCrypto(): Promise<NodeCrypto | null> {
   try {
@@ -186,6 +192,8 @@ function mlDsaAvailable(crypto: NodeCrypto): boolean {
 }
 
 export function createTokenVerifier(options: VerifyOptions): TokenVerifier {
+  const accepted = options.algorithms ?? DEFAULT_ALGORITHMS;
+  if (accepted.length === 0 || !accepted.every((alg) => ALGORITHMS.includes(alg))) throw new TypeError(`algorithms must name ${ALGORITHMS.join(" or ")}`);
   const now = options.now ?? Date.now;
   const audience = options.audience ?? "authenticated";
   const toleranceMs = (options.clockToleranceSeconds ?? 5) * 1000;
@@ -218,7 +226,7 @@ export function createTokenVerifier(options: VerifyOptions): TokenVerifier {
     if (jwk.kty !== "AKP" || typeof jwk.pub !== "string") throw new TokenError("key_mismatch");
     const node = await nodeWithMlDsa();
     if (!node) {
-      throw new TokenError("ml_dsa_unsupported", "ML-DSA-65 needs Node 24.7+; set JWT_ALG=EdDSA on the service to sign for other runtimes");
+      throw new TokenError("ml_dsa_unsupported", "ML-DSA-65 needs Node 24.7+; for another runtime set JWT_ALG=EdDSA on the service and `algorithms` here");
     }
     try {
       const key = await keys.imported(jwk, async () => node.createPublicKey({ key: { kty: "AKP", alg: "ML-DSA-65", pub: jwk.pub as string } as never, format: "jwk" }));
@@ -242,7 +250,7 @@ export function createTokenVerifier(options: VerifyOptions): TokenVerifier {
       throw new TokenError("malformed");
     }
     // Only the algorithms the service signs with; never "none", never HS*. `crit` extensions are not understood.
-    if (typeof header.alg !== "string" || !ALGORITHMS.includes(header.alg)) throw new TokenError("unsupported_alg", `alg ${String(header.alg)} is not accepted`);
+    if (typeof header.alg !== "string" || !(accepted as readonly string[]).includes(header.alg)) throw new TokenError("unsupported_alg", `alg ${String(header.alg)} is not accepted`);
     if (header.crit !== undefined) throw new TokenError("malformed", "crit header");
     if (typeof header.kid !== "string") throw new TokenError("unknown_key", "no kid");
 
@@ -283,7 +291,7 @@ const shared = new Map<string, TokenVerifier>();
 function sharedVerifier(options: VerifyOptions): TokenVerifier {
   // Custom fetch, clock or crypto loader means a test or a special runtime: no cache shared across calls.
   if (options.fetch || options.now || options.loadNodeCrypto) return createTokenVerifier(options);
-  const key = JSON.stringify([options.issuer, options.audience, options.jwksUrl, options.clockToleranceSeconds, options.jwksCacheSeconds, options.jwksRefetchSeconds, options.jwksMaxStaleSeconds]);
+  const key = JSON.stringify([options.issuer, options.audience, options.jwksUrl, options.clockToleranceSeconds, options.jwksCacheSeconds, options.jwksRefetchSeconds, options.jwksMaxStaleSeconds, options.algorithms]);
   let verifier = shared.get(key);
   if (!verifier) {
     verifier = createTokenVerifier(options);
@@ -293,7 +301,7 @@ function sharedVerifier(options: VerifyOptions): TokenVerifier {
 }
 
 /**
- * Verifies an access token offline against the service's JWKS: signature (EdDSA or ML-DSA-65), `iss`,
+ * Verifies an access token offline against the service's JWKS: signature (ML-DSA-65, or what `algorithms` names), `iss`,
  * `aud`, `exp` and `nbf`. The JWKS is cached in the process and fetched again when a new key id shows up.
  * Throws a `TokenError`.
  */

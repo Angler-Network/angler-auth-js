@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 
 const verifier = (extra: Record<string, unknown> = {}) =>
-  createTokenVerifier({ issuer: ISSUER, jwksUrl: `${auth.url}/.well-known/jwks.json`, now: () => clock, ...extra });
+  createTokenVerifier({ issuer: ISSUER, jwksUrl: `${auth.url}/.well-known/jwks.json`, now: () => clock, algorithms: ["EdDSA", "ML-DSA-65"], ...extra });
 
 async function rejects(verify: Promise<unknown>, code: TokenErrorCode): Promise<void> {
   await assert.rejects(verify, (error: unknown) => error instanceof TokenError && error.code === code, `expected ${code}`);
@@ -49,6 +49,19 @@ describe("verifyToken", () => {
     await rejects(v.verify(`${h}.${p}.${bytes.toString("base64url")}`), "bad_signature");
   });
 
+  test("accepts only ML-DSA-65 unless told otherwise", async () => {
+    // The key is published and the signature is right: the classic algorithm alone is the reason.
+    await rejects(verifier({ algorithms: undefined }).verify(mint(ed)), "unsupported_alg");
+    await rejects(verifier({ algorithms: ["ML-DSA-65"] }).verify(mint(ed)), "unsupported_alg");
+    assert.throws(() => verifier({ algorithms: [] }), TypeError);
+    assert.throws(() => verifier({ algorithms: ["none"] }), TypeError);
+    if (!mlDsaSupported()) return;
+    const pq = newKey("ML-DSA-65");
+    auth.jwks.keys = [ed.jwk, pq.jwk];
+    assert.equal((await verifier({ algorithms: undefined }).verify(mint(pq))).role, "authenticated");
+    await rejects(verifier({ algorithms: ["EdDSA"] }).verify(mint(pq)), "unsupported_alg");
+  });
+
   test("names the fix when ML-DSA-65 is not available", async () => {
     const pq = { ...newKey("EdDSA"), alg: "ML-DSA-65" as const, kid: "pq-1", jwk: { kty: "AKP", alg: "ML-DSA-65", kid: "pq-1", use: "sig", pub: "AAAA" } };
     auth.jwks.keys = [ed.jwk, pq.jwk];
@@ -57,7 +70,7 @@ describe("verifyToken", () => {
     await assert.rejects(v.verify(token), (error: unknown) => error instanceof TokenError && error.code === "ml_dsa_unsupported" && /JWT_ALG=EdDSA/.test(error.message));
     // The EdDSA keys keep working on that runtime.
     assert.ok(await v.verify(mint(ed)));
-    await assert.rejects(tryVerifyToken(token, { issuer: ISSUER, jwksUrl: `${auth.url}/.well-known/jwks.json`, loadNodeCrypto: async () => null, now: () => clock }), TokenError);
+    await assert.rejects(tryVerifyToken(token, { issuer: ISSUER, algorithms: ["ML-DSA-65"], jwksUrl: `${auth.url}/.well-known/jwks.json`, loadNodeCrypto: async () => null, now: () => clock }), TokenError);
   });
 
   test("rejects expired, not yet valid, wrong issuer, wrong audience and missing claims", async () => {
@@ -185,7 +198,7 @@ describe("JWKS handling", () => {
     await rejects(v.verify(mint(ed)), "jwks_unavailable");
     assert.equal(auth.count("GET /.well-known/jwks.json"), 1);
     // tryVerifyToken keeps "invalid" (null) apart from "could not tell" (throws).
-    const options = { issuer: ISSUER, jwksUrl: `${auth.url}/.well-known/jwks.json`, now: () => clock };
+    const options = { issuer: ISSUER, algorithms: ["EdDSA"] as const, jwksUrl: `${auth.url}/.well-known/jwks.json`, now: () => clock };
     await assert.rejects(tryVerifyToken(mint(ed), options), (error: unknown) => error instanceof TokenError && error.code === "jwks_unavailable");
     auth.jwks.status = 200;
     clock += 11_000;
@@ -207,7 +220,7 @@ describe("JWKS handling", () => {
 describe("verifyStepUpProof", () => {
   const APP = "https://pay.angler.test";
   const expected = { userId: "6f1f3d7e-2f8e-4b0e-9a8e-0d6a2c1f4b11", sessionId: "a".repeat(32), action: "payout_wallet.approve:42", origin: APP };
-  const options = () => ({ issuer: ISSUER, jwksUrl: `${auth.url}/.well-known/jwks.json`, now: () => clock });
+  const options = () => ({ issuer: ISSUER, algorithms: ["EdDSA"] as const, jwksUrl: `${auth.url}/.well-known/jwks.json`, now: () => clock });
   const proof = (overrides: Record<string, unknown> = {}) =>
     mint(ed, claims({ aud: "step-up", role: "step_up", action: expected.action, amr: ["totp"], auth_time: NOW / 1000, origin: APP, exp: NOW / 1000 + 300, ...overrides }));
 

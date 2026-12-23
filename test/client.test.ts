@@ -329,6 +329,21 @@ describe("second factor", () => {
     await c.regenerateRecoveryCodes("123456");
     assert.deepEqual(last()?.body, { code: "123456" });
   });
+
+  test("turning on an authenticator app asks for the mailed code and sends the app's code again with it", async () => {
+    auth.on("POST /mfa/totp/enable", (request) =>
+      (request.body as { confirmationCode?: string }).confirmationCode === "654321"
+        ? { body: { status: "enabled", recoveryCodes: ["a"] } }
+        : { status: 400, body: { error: "confirmation_required", confirmation: "email" } },
+    );
+    await assert.rejects(client().enableTotp("123456"), (error: unknown) => error instanceof AuthError && error.code === "confirmation_required");
+    const done = await client().enableTotp("123456", { getConfirmationCode: () => "654321" });
+    assert.deepEqual(done.recoveryCodes, ["a"]);
+    assert.deepEqual(last()?.body, { code: "123456", confirmationCode: "654321" });
+    // Any other refusal is passed on and asks for nothing.
+    auth.on("POST /mfa/totp/enable", { status: 400, body: { error: "invalid_code" } });
+    await assert.rejects(client().enableTotp("1", { getConfirmationCode: () => assert.fail("asked") }), (error: unknown) => error instanceof AuthError && error.code === "invalid_code");
+  });
 });
 
 describe("Ethereum", () => {

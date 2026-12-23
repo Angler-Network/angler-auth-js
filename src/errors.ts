@@ -42,6 +42,10 @@ export type AuthErrorCode =
   | "passkey_cancelled"
   | "passkeys_unsupported"
   | "confirmation_required"
+  /** The code from the mail, where the one from the authenticator app was right. */
+  | "invalid_confirmation_code"
+  /** A step-up with a second factor made less than a day ago; `details.usableAt` says from when it works. */
+  | "factor_too_new"
   | "missing_option"
   | (string & {});
 

@@ -35,7 +35,10 @@ export interface AuthClaims {
   email: string | null;
   email_verified: boolean;
   amr: AuthMethod[];
+  /** `aal2`: two factors, or a passkey (the device, and a fingerprint, face or PIN). */
   aal: "aal1" | "aal2";
+  /** Whether a post-quantum passkey (ML-DSA) was used. A service from before December 2026 leaves it out. */
+  pq?: boolean;
   policy: "strict" | "standard";
   /** Where the user deposits: the embedded wallet, else the wallet the account signed up with, else null. */
   wallet_address: string | null;

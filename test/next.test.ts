@@ -23,7 +23,7 @@ beforeEach(() => {
       ? { body: { token: mint(key, claims({ iss: auth.url, email: "ada@example.com" })), expiresAt: NOW / 1000 + 600 } }
       : { status: 401, body: { error: "unauthenticated" } },
   );
-  next = createNextAuth({ authUrl: auth.url, origin: APP, now: () => NOW });
+  next = createNextAuth({ algorithms: ["EdDSA"], authUrl: auth.url, origin: APP, now: () => NOW });
 });
 
 /** A cookie store the way `cookies()` of next/headers gives it. */

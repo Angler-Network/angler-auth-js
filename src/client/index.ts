@@ -201,6 +201,14 @@ export interface TelegramWidgetData {
 /** The Login Widget's data, or a Mini App's `Telegram.WebApp.initData` string. */
 export type TelegramLogin = { widget: TelegramWidgetData } | { initData: string };
 
+export interface TotpSetup {
+  secret: string;
+  /** For the QR code. */
+  uri: string;
+  /** What `enableTotp` will ask for next to the app's code. A service from before December 2026 leaves it out: nothing. */
+  confirmation?: "email" | "passkey" | "none";
+}
+
 export interface ConfirmationCallback {
   /** Asked for the emailed code when the service says one was sent. Without it the call throws `confirmation_required`. */
   getConfirmationCode?: () => string | Promise<string>;
@@ -331,10 +339,16 @@ export interface AuthClient {
   verifyRecoveryCode(recoveryCode: string): Promise<MfaResult>;
   verifyMfaWithPasskey(): Promise<MfaResult>;
   /** Starts enrolment: show `uri` as a QR code. */
-  setupTotp(): Promise<{ secret: string; uri: string }>;
-  /** Confirms enrolment with a first code; the recovery codes are shown once. */
-  enableTotp(code: string): Promise<{ status: "enabled"; recoveryCodes: string[] }>;
+  /** Starts enrolment. An account with a verified email is mailed a code that `enableTotp` asks for; `lang` picks that mail's language. */
+  setupTotp(options?: { lang?: Language }): Promise<TotpSetup>;
+  /**
+   * Confirms enrolment with a first `code` from the app; the recovery codes are shown once. The session alone is not
+   * enough: `getConfirmationCode` asks for the code mailed by `setupTotp` (without it the call throws
+   * `confirmation_required`), and an account without an address is asked for the passkey it has.
+   */
+  enableTotp(code: string, options?: ConfirmationCallback): Promise<{ status: "enabled"; recoveryCodes: string[] }>;
   disableTotp(proof: { code: string } | { recoveryCode: string }): Promise<{ status: "disabled" }>;
+  /** Needs a `code` from the authenticator app. Without an app the browser asks for the passkey. */
   regenerateRecoveryCodes(code?: string): Promise<{ recoveryCodes: string[] }>;
   /**
    * Asks the signed-in person for their second factor again and returns a proof for one change. `action` names it,
@@ -462,6 +476,10 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   /** The service mailed a code and waits for it to come back as `code`. */
   const wantsEmailCode = (answer: unknown): boolean =>
     typeof answer === "object" && answer !== null && (answer as { confirmation?: unknown }).confirmation === "email";
+
+  /** What the service wants next to a new second factor, when that is why it refused. */
+  const confirmationAsked = (error: unknown): unknown =>
+    error instanceof AuthError && error.code === "confirmation_required" ? error.details.confirmation : undefined;
 
   /** The emailed code as a string (the service ignores any other type), or `confirmation_required`. */
   async function emailedCode(callback: ConfirmationCallback): Promise<string> {
@@ -694,10 +712,30 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       const credential = await getAssertion("/mfa/passkey/options");
       return changesSession(() => post<MfaResult>("/mfa/passkey/verify", { credential }));
     },
-    setupTotp: () => post("/mfa/totp/setup"),
-    enableTotp: (code) => post("/mfa/totp/enable", { code }),
+    setupTotp: (opts = {}) => post("/mfa/totp/setup", opts.lang ? { lang: opts.lang } : {}),
+    async enableTotp(code, opts = {}) {
+      const enable = (extra: Record<string, unknown> = {}) => post<{ status: "enabled"; recoveryCodes: string[] }>("/mfa/totp/enable", { code, ...extra });
+      try {
+        return await enable();
+      } catch (error) {
+        // The service looks at the app's code first and spends nothing, so the same one goes with the confirmation.
+        const confirmation = confirmationAsked(error);
+        if (confirmation === "email") return enable({ confirmationCode: await emailedCode(opts) });
+        if (confirmation === "passkey") return enable({ credential: await getAssertion("/mfa/passkey/confirm/options") });
+        throw error;
+      }
+    },
     disableTotp: (proof) => post("/mfa/totp/disable", proof),
-    regenerateRecoveryCodes: (code) => post("/mfa/recovery-codes", code === undefined ? {} : { code }),
+    async regenerateRecoveryCodes(code) {
+      const regenerate = (body: Record<string, unknown>) => post<{ recoveryCodes: string[] }>("/mfa/recovery-codes", body);
+      if (code !== undefined) return regenerate({ code });
+      try {
+        return await regenerate({});
+      } catch (error) {
+        if (confirmationAsked(error) !== "passkey") throw error;
+        return regenerate({ credential: await getAssertion("/mfa/passkey/confirm/options") });
+      }
+    },
     stepUp: (proof, opts) => post<StepUpResult>("/mfa/step-up", { ...proof, action: opts.action }),
     async stepUpWithPasskey(opts) {
       const credential = await getAssertion("/mfa/passkey/step-up/options");

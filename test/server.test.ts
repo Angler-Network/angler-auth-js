@@ -69,7 +69,7 @@ describe("getSessionToken", () => {
     auth.on("POST /token", () => ({ body: { token: mint(key, claims({ amr: ["password", "totp"], aal: "aal2" })), expiresAt: NOW / 1000 + 600 } }));
     const token = await getSessionToken(`${COOKIE}=a`, { authUrl: auth.url, origin: APP });
     assert.ok(token);
-    const verified = await createTokenVerifier({ issuer: ISSUER, jwksUrl: `${auth.url}/.well-known/jwks.json`, now: () => NOW }).verify(token);
+    const verified = await createTokenVerifier({ issuer: ISSUER, algorithms: ["EdDSA"] as const, jwksUrl: `${auth.url}/.well-known/jwks.json`, now: () => NOW }).verify(token);
     assert.deepEqual(verified.amr, ["password", "totp"]);
     assert.equal(verified.aal, "aal2");
   });
