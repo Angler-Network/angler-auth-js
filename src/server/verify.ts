@@ -66,7 +66,7 @@ export interface VerifyOptions {
   now?: () => number;
   /**
    * Gives `node:crypto` (for ML-DSA-65, which WebCrypto doesn't have yet), or null when the runtime has none.
-   * Defaults to a dynamic `import("node:crypto")`; only called when an ML-DSA-65 token arrives.
+   * Defaults to `process.getBuiltinModule("node:crypto")`; only called when an ML-DSA-65 token arrives.
    */
   loadNodeCrypto?: () => Promise<NodeCrypto | null>;
 }
@@ -81,11 +81,10 @@ export interface TokenVerifier {
 const ALGORITHMS: readonly TokenAlgorithm[] = ["EdDSA", "ML-DSA-65"];
 const DEFAULT_ALGORITHMS: readonly TokenAlgorithm[] = ["ML-DSA-65"];
 
+// Asked of the runtime, not imported: a server bundler cannot resolve a dynamic import. Next's Edge sandbox has the call and throws.
 async function defaultLoadNodeCrypto(): Promise<NodeCrypto | null> {
   try {
-    // Through a variable, so a bundler for the Edge runtime has no static import of a Node module to refuse.
-    const specifier = "node:crypto";
-    return (await import(/* webpackIgnore: true */ specifier)) as NodeCrypto;
+    return globalThis.process?.getBuiltinModule?.("node:crypto") ?? null;
   } catch {
     return null;
   }
