@@ -214,7 +214,11 @@ export interface ConfirmationCallback {
   getConfirmationCode?: () => string | Promise<string>;
   /** Asked for the authenticator app's code by an account with no verified address and no passkey. */
   getTotpCode?: () => string | Promise<string>;
-  /** Sent in place of the passkey when the person lost it, to add or remove a passkey and to unlink. A link call does not take it. */
+}
+
+/** For the calls that get a person back in: adding or removing a passkey, and unlinking. A link call takes no recovery code. */
+export interface RecoveryCallback extends ConfirmationCallback {
+  /** Sent in place of the passkey or the app when the person lost it. */
   recoveryCode?: string;
 }
 
@@ -260,7 +264,7 @@ export interface AuthClient {
    * Removes every account of the provider, by the rules of `unlinkIdentity` (a recent sign-in, the emailed code, never the
    * last way in).
    */
-  unlinkOAuth(provider: OAuthProvider, options?: ConfirmationCallback): Promise<UnlinkResult>;
+  unlinkOAuth(provider: OAuthProvider, options?: RecoveryCallback): Promise<UnlinkResult>;
 
   // sign-in methods
   /** The account's ways to sign in, and which of them can be removed now. `confirmation` says what a removal asks for. */
@@ -272,7 +276,7 @@ export interface AuthClient {
    * that are fixed, and `not_found` for an id the account doesn't have. Every session that signed in with the same kind
    * of method ends, this one too when it is one of them: check `signedOut`.
    */
-  unlinkIdentity(id: string, options?: ConfirmationCallback): Promise<UnlinkResult>;
+  unlinkIdentity(id: string, options?: RecoveryCallback): Promise<UnlinkResult>;
 
   // wallets
   /** One-time nonce for an EIP-4361 message. */
@@ -334,9 +338,9 @@ export interface AuthClient {
   linkTelegram(login: TelegramLogin, options?: ConfirmationCallback): Promise<{ status: "linked"; identity: string }>;
 
   // passkeys
-  registerPasskey(options?: { name?: string; lang?: Language } & ConfirmationCallback): Promise<PasskeyRegistered>;
+  registerPasskey(options?: { name?: string; lang?: Language } & RecoveryCallback): Promise<PasskeyRegistered>;
   signInWithPasskey(options?: { mediation?: CredentialMediationRequirement; signal?: AbortSignal }): Promise<SignInResult>;
-  removePasskey(id: string, options?: { lang?: Language } & ConfirmationCallback): Promise<{ status: "removed" }>;
+  removePasskey(id: string, options?: { lang?: Language } & RecoveryCallback): Promise<{ status: "removed" }>;
 
   // second factor
   verifyTotp(code: string): Promise<MfaResult>;
@@ -491,7 +495,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const required = () => new AuthError({ status: 0, code: "confirmation_required" });
 
   /** What goes back with the same body: the mailed code, or a factor of an account without a verified address. */
-  async function proofFor(confirmation: unknown, callback: ConfirmationCallback): Promise<Record<string, unknown>> {
+  async function proofFor(confirmation: unknown, callback: RecoveryCallback): Promise<Record<string, unknown>> {
     if (confirmation === "email") return { code: await emailedCode(callback) };
     if (confirmation !== "passkey" && confirmation !== "totp") throw required();
     if (callback.recoveryCode) return { recoveryCode: callback.recoveryCode };
@@ -501,8 +505,11 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     return { totpCode };
   }
 
+  /** A caller may pass one object to every call: a link must not send the recovery code the service would refuse. */
+  const withoutRecovery = ({ recoveryCode: _, ...callback }: RecoveryCallback): ConfirmationCallback => callback;
+
   /** Posts `body`, and once more with the proof when the service asks for one. */
-  async function confirmed<T>(path: string, body: Record<string, unknown>, callback: ConfirmationCallback): Promise<T> {
+  async function confirmed<T>(path: string, body: Record<string, unknown>, callback: RecoveryCallback): Promise<T> {
     const answer = await post<T>(path, body);
     const confirmation = asked(answer);
     if (confirmation === undefined) return answer;
@@ -549,7 +556,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
    * confirmation: the same body goes back with it, so the wallet or Telegram does not sign twice.
    */
   async function verifyLinkable<T>(path: string, payload: Record<string, unknown>, link: boolean, callback: ConfirmationCallback): Promise<T> {
-    return link ? confirmed<T>(path, { ...payload, link: true }, callback) : post<T>(path, payload);
+    return link ? confirmed<T>(path, { ...payload, link: true }, withoutRecovery(callback)) : post<T>(path, payload);
   }
 
   // --- SIWS ---
@@ -642,7 +649,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     return changesSession(() => verifyLinkable<T>("/telegram/verify", { ...login }, link, callback));
   }
 
-  const unlink = (path: string, body: Record<string, unknown>, callback: ConfirmationCallback): Promise<UnlinkResult> =>
+  const unlink = (path: string, body: Record<string, unknown>, callback: RecoveryCallback): Promise<UnlinkResult> =>
     changesSession(() => confirmed<UnlinkResult>(path, body, callback));
 
   const oauthQuery = (redirect?: string) => (redirect ? `?redirect=${encodeURIComponent(redirect)}` : "");
@@ -661,7 +668,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
     oauthUrl: (provider, opts) => `${baseUrl}/oauth/${provider}${oauthQuery(opts?.redirect)}`,
     providers: async () => (await call<{ oauth: OAuthProvider[] }>("GET", "/providers")).oauth,
-    linkOAuth: (provider, opts = {}) => confirmed<{ url: string }>(`/oauth/${provider}/link`, opts.redirect ? { redirect: opts.redirect } : {}, opts),
+    linkOAuth: (provider, opts = {}) => confirmed<{ url: string }>(`/oauth/${provider}/link`, opts.redirect ? { redirect: opts.redirect } : {}, withoutRecovery(opts)),
     unlinkOAuth: (provider, opts = {}) => unlink(`/oauth/${provider}/unlink`, {}, opts),
     listIdentities: () => call("GET", "/identities"),
     unlinkIdentity: (id, opts = {}) => unlink("/identities/unlink", { id }, opts),
@@ -691,8 +698,10 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     async registerPasskey(opts = {}) {
       const json = await post<RegistrationOptionsJson>("/passkey/register/options", opts.lang ? { lang: opts.lang } : {});
       const container = credentialsContainer(options.credentials);
+      // A factor proves itself before the new passkey is made: a dismissed prompt then leaves none the service never heard of.
+      const factor = json.confirmation === "passkey" || json.confirmation === "totp" ? await proofFor(json.confirmation, opts) : undefined;
       const credential = await prompt(() => container.create({ publicKey: creationOptions(json) }));
-      const proof = json.confirmation === "none" ? {} : await proofFor(json.confirmation, opts);
+      const proof = factor ?? (json.confirmation === "none" ? {} : await proofFor(json.confirmation, opts));
       return post("/passkey/register/verify", {
         credential: registrationJson(credential),
         ...proof,

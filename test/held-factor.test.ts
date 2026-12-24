@@ -62,6 +62,31 @@ describe("confirming with a factor the account has", () => {
     assert.equal((sent().assertion as { id: string }).id, "cred-1");
   });
 
+  test("a link call never sends a recovery code, the service takes none there", async () => {
+    auth.on("POST /oauth/google/link", stopUntil("assertion", "passkey", { url: "https://accounts.google.com/x" }));
+    auth.on("POST /mfa/passkey/confirm/options", confirmOptions);
+    await client().linkOAuth("google", { recoveryCode: "AAAA-BBBB" } as object);
+    assert.equal("recoveryCode" in sent(), false);
+    assert.equal((sent().assertion as { id: string }).id, "cred-1");
+  });
+
+  test("the old passkey answers before the new one is made, so a dismissed prompt leaves no orphan", async () => {
+    auth.on("POST /passkey/register/options", {
+      body: { challenge: "AQI", rp: { id: "angler.test", name: "Angler" }, user: { id: "AQ", name: "u", displayName: "u" }, pubKeyCredParams: [], excludeCredentials: [], confirmation: "passkey" },
+    });
+    auth.on("POST /mfa/passkey/confirm/options", confirmOptions);
+    let created = 0;
+    const dismissed = {
+      get: async () => Promise.reject(new DOMException("denied", "NotAllowedError")),
+      create: async () => {
+        created++;
+        return credentials.create!();
+      },
+    } as unknown as CredentialsContainer;
+    await assert.rejects(createAuthClient({ baseUrl: auth.url, credentials: dismissed }).registerPasskey(), (error: unknown) => error instanceof AuthError && error.code === "passkey_cancelled");
+    assert.equal(created, 0);
+  });
+
   test("a confirmation this SDK does not know is an error, not a sent request", async () => {
     auth.on("POST /identities/unlink", { body: { status: "confirmation_required", confirmation: "carrier-pigeon" } });
     await rejectsAsking(client().unlinkIdentity("solana:abc"));
