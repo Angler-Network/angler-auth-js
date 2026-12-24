@@ -81,9 +81,13 @@ export interface TokenVerifier {
 const ALGORITHMS: readonly TokenAlgorithm[] = ["EdDSA", "ML-DSA-65"];
 const DEFAULT_ALGORITHMS: readonly TokenAlgorithm[] = ["ML-DSA-65"];
 
-// Asked of the runtime, not imported: a server bundler cannot resolve a dynamic import, and the Edge runtime has no such call.
+// Asked of the runtime, not imported: a server bundler cannot resolve a dynamic import. Next's Edge sandbox has the call and throws.
 async function defaultLoadNodeCrypto(): Promise<NodeCrypto | null> {
-  return globalThis.process?.getBuiltinModule?.("node:crypto") ?? null;
+  try {
+    return globalThis.process?.getBuiltinModule?.("node:crypto") ?? null;
+  } catch {
+    return null;
+  }
 }
 
 interface KeySetOptions {
