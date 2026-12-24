@@ -214,7 +214,7 @@ export interface ConfirmationCallback {
   getConfirmationCode?: () => string | Promise<string>;
   /** Asked for the authenticator app's code by an account with no verified address and no passkey. */
   getTotpCode?: () => string | Promise<string>;
-  /** Sent in place of the passkey or the app when the person lost it. Such an account is otherwise asked for its passkey. */
+  /** Sent in place of the passkey when the person lost it, to add or remove a passkey and to unlink. A link call does not take it. */
   recoveryCode?: string;
 }
 
