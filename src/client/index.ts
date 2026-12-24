@@ -1,7 +1,7 @@
 import { base64urlEncode, decodeJwtPart } from "../base64url.ts";
 import { AuthError } from "../errors.ts";
 import { joinUrl, requestJson } from "../http.ts";
-import type { AccountInfo, AuthMethod, Language, OAuthProvider, SignInMethod } from "../types.ts";
+import type { AccountInfo, AuthMethod, Confirmation, Language, OAuthProvider, SignInMethod } from "../types.ts";
 import {
   assertionJson,
   creationOptions,
@@ -19,7 +19,7 @@ import { buildSuiMessage, DEFAULT_SUI_CHAIN, DEFAULT_SUI_STATEMENT, normalizeSui
 
 export { AuthError, isAuthError } from "../errors.ts";
 export type { AuthErrorCode, AuthErrorInit } from "../errors.ts";
-export type { AccountInfo, AuthClaims, AuthMethod, Language, OAuthProvider, SignInMethod, SignInMethodKind, WalletInfo } from "../types.ts";
+export type { AccountInfo, AuthClaims, AuthMethod, Confirmation, Language, OAuthProvider, SignInMethod, SignInMethodKind, WalletInfo } from "../types.ts";
 export { buildSiweMessage, DEFAULT_SIWE_STATEMENT, type SiweMessageInput } from "./siwe.ts";
 export { buildSiwsMessage, DEFAULT_SIWS_STATEMENT, type SiwsMessageInput } from "./solana.ts";
 export { buildSuiMessage, DEFAULT_SUI_CHAIN, DEFAULT_SUI_STATEMENT, normalizeSuiAddress, type SuiMessageInput } from "./sui.ts";
@@ -212,6 +212,10 @@ export interface TotpSetup {
 export interface ConfirmationCallback {
   /** Asked for the emailed code when the service says one was sent. Without it the call throws `confirmation_required`. */
   getConfirmationCode?: () => string | Promise<string>;
+  /** Asked for the authenticator app's code by an account with no verified address and no passkey. */
+  getTotpCode?: () => string | Promise<string>;
+  /** Sent in place of the passkey or the app when the person lost it. Such an account is otherwise asked for its passkey. */
+  recoveryCode?: string;
 }
 
 /** What a removal answers. `signedOut` is true when the session that asked signed in with the removed kind and ended too. */
@@ -259,8 +263,8 @@ export interface AuthClient {
   unlinkOAuth(provider: OAuthProvider, options?: ConfirmationCallback): Promise<UnlinkResult>;
 
   // sign-in methods
-  /** The account's ways to sign in, and which of them can be removed now. `confirmation` says whether removing needs the emailed code. */
-  listIdentities(): Promise<{ methods: SignInMethod[]; confirmation: "email" | "none" }>;
+  /** The account's ways to sign in, and which of them can be removed now. `confirmation` says what a removal asks for. */
+  listIdentities(): Promise<{ methods: SignInMethod[]; confirmation: Confirmation }>;
   /**
    * Removes one method (`id` from `listIdentities`). Needs a recent sign-in. An account with a verified email gets a code
    * mailed first: `getConfirmationCode` asks for it, and without it the call throws `confirmation_required`. Fails with
@@ -467,15 +471,11 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   // --- WebAuthn ---
-  async function confirmationCode(needed: boolean, callback: ConfirmationCallback): Promise<string | undefined> {
-    if (!needed) return undefined;
-    if (!callback.getConfirmationCode) throw new AuthError({ status: 0, code: "confirmation_required" });
-    return callback.getConfirmationCode();
-  }
-
-  /** The service mailed a code and waits for it to come back as `code`. */
-  const wantsEmailCode = (answer: unknown): boolean =>
-    typeof answer === "object" && answer !== null && (answer as { confirmation?: unknown }).confirmation === "email";
+  /** What the service asks for before it adds or removes a way in, when it stopped to ask. */
+  const asked = (answer: unknown): unknown => {
+    const { status, confirmation } = (answer ?? {}) as { status?: unknown; confirmation?: unknown };
+    return status === "confirmation_required" ? (confirmation ?? "email") : undefined;
+  };
 
   /** What the service wants next to a new second factor, when that is why it refused. */
   const confirmationAsked = (error: unknown): unknown =>
@@ -483,9 +483,32 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
   /** The emailed code as a string (the service ignores any other type), or `confirmation_required`. */
   async function emailedCode(callback: ConfirmationCallback): Promise<string> {
-    const code = await confirmationCode(true, callback);
+    const code = await callback.getConfirmationCode?.();
     if (typeof code !== "string" || code === "") throw new AuthError({ status: 0, code: "confirmation_required" });
     return code;
+  }
+
+  const required = () => new AuthError({ status: 0, code: "confirmation_required" });
+
+  /** What goes back with the same body: the mailed code, or a factor of an account without a verified address. */
+  async function proofFor(confirmation: unknown, callback: ConfirmationCallback): Promise<Record<string, unknown>> {
+    if (confirmation === "email") return { code: await emailedCode(callback) };
+    if (confirmation !== "passkey" && confirmation !== "totp") throw required();
+    if (callback.recoveryCode) return { recoveryCode: callback.recoveryCode };
+    if (confirmation === "passkey") return { assertion: await getAssertion("/mfa/passkey/confirm/options") };
+    const totpCode = await callback.getTotpCode?.();
+    if (typeof totpCode !== "string" || totpCode === "") throw required();
+    return { totpCode };
+  }
+
+  /** Posts `body`, and once more with the proof when the service asks for one. */
+  async function confirmed<T>(path: string, body: Record<string, unknown>, callback: ConfirmationCallback): Promise<T> {
+    const answer = await post<T>(path, body);
+    const confirmation = asked(answer);
+    if (confirmation === undefined) return answer;
+    const again = await post<T>(path, { ...body, ...(await proofFor(confirmation, callback)) });
+    if (asked(again) !== undefined) throw new AuthError({ status: 200, code: "confirmation_required" });
+    return again;
   }
 
   async function getAssertion(optionsPath: string, extra: { mediation?: CredentialMediationRequirement; signal?: AbortSignal } = {}) {
@@ -522,16 +545,11 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   /**
-   * A call that signs in, or links with `link`. The service may stop before it uses anything single-use and ask for the
-   * emailed code: the same body goes back with it, so the wallet or Telegram does not sign twice.
+   * A call that signs in, or links with `link`. The service may stop before it uses anything single-use and ask for a
+   * confirmation: the same body goes back with it, so the wallet or Telegram does not sign twice.
    */
   async function verifyLinkable<T>(path: string, payload: Record<string, unknown>, link: boolean, callback: ConfirmationCallback): Promise<T> {
-    const body = { ...payload, ...(link ? { link: true } : {}) };
-    const answer = await post<T>(path, body);
-    if (!link || !wantsEmailCode(answer)) return answer;
-    const again = await post<T>(path, { ...body, code: await emailedCode(callback) });
-    if (wantsEmailCode(again)) throw new AuthError({ status: 200, code: "confirmation_required" });
-    return again;
+    return link ? confirmed<T>(path, { ...payload, link: true }, callback) : post<T>(path, payload);
   }
 
   // --- SIWS ---
@@ -624,16 +642,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     return changesSession(() => verifyLinkable<T>("/telegram/verify", { ...login }, link, callback));
   }
 
-  /** A removal: the service mails a code on the first call and takes the same body with `code` on the second. */
-  async function unlink(path: string, body: Record<string, unknown>, callback: ConfirmationCallback): Promise<UnlinkResult> {
-    return changesSession(async () => {
-      const answer = await post<UnlinkResult>(path, body);
-      if (!wantsEmailCode(answer)) return answer;
-      const again = await post<UnlinkResult>(path, { ...body, code: await emailedCode(callback) });
-      if (wantsEmailCode(again)) throw new AuthError({ status: 200, code: "confirmation_required" });
-      return again;
-    });
-  }
+  const unlink = (path: string, body: Record<string, unknown>, callback: ConfirmationCallback): Promise<UnlinkResult> =>
+    changesSession(() => confirmed<UnlinkResult>(path, body, callback));
 
   const oauthQuery = (redirect?: string) => (redirect ? `?redirect=${encodeURIComponent(redirect)}` : "");
 
@@ -651,14 +661,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
     oauthUrl: (provider, opts) => `${baseUrl}/oauth/${provider}${oauthQuery(opts?.redirect)}`,
     providers: async () => (await call<{ oauth: OAuthProvider[] }>("GET", "/providers")).oauth,
-    async linkOAuth(provider, opts = {}) {
-      const body = opts.redirect ? { redirect: opts.redirect } : {};
-      const answer = await post<{ url: string }>(`/oauth/${provider}/link`, body);
-      if (!wantsEmailCode(answer)) return answer;
-      const again = await post<{ url: string }>(`/oauth/${provider}/link`, { ...body, code: await emailedCode(opts) });
-      if (wantsEmailCode(again)) throw new AuthError({ status: 200, code: "confirmation_required" });
-      return again;
-    },
+    linkOAuth: (provider, opts = {}) => confirmed<{ url: string }>(`/oauth/${provider}/link`, opts.redirect ? { redirect: opts.redirect } : {}, opts),
     unlinkOAuth: (provider, opts = {}) => unlink(`/oauth/${provider}/unlink`, {}, opts),
     listIdentities: () => call("GET", "/identities"),
     unlinkIdentity: (id, opts = {}) => unlink("/identities/unlink", { id }, opts),
@@ -689,10 +692,10 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       const json = await post<RegistrationOptionsJson>("/passkey/register/options", opts.lang ? { lang: opts.lang } : {});
       const container = credentialsContainer(options.credentials);
       const credential = await prompt(() => container.create({ publicKey: creationOptions(json) }));
-      const code = await confirmationCode(json.confirmation === "email", opts);
+      const proof = json.confirmation === "none" ? {} : await proofFor(json.confirmation, opts);
       return post("/passkey/register/verify", {
         credential: registrationJson(credential),
-        ...(code === undefined ? {} : { code }),
+        ...proof,
         ...(opts.name ? { name: opts.name } : {}),
       });
     },
@@ -701,9 +704,8 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
       return changesSession(() => post<SignInResult>("/passkey/login/verify", { credential }));
     },
     async removePasskey(id, opts = {}) {
-      const { confirmation } = await post<{ confirmation: "email" | "none" }>("/passkey/remove/options", opts.lang ? { lang: opts.lang } : {});
-      const code = await confirmationCode(confirmation === "email", opts);
-      return post("/passkey/remove", { id, ...(code === undefined ? {} : { code }) });
+      const { confirmation } = await post<{ confirmation: Confirmation }>("/passkey/remove/options", opts.lang ? { lang: opts.lang } : {});
+      return post("/passkey/remove", { id, ...(confirmation === "none" ? {} : await proofFor(confirmation, opts)) });
     },
 
     verifyTotp: (code) => changesSession(() => post("/mfa/verify", { code })),

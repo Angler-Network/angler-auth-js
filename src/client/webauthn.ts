@@ -1,3 +1,4 @@
+import type { Confirmation } from "../types.ts";
 import { base64urlDecode, base64urlEncode } from "../base64url.ts";
 import { AuthError } from "../errors.ts";
 
@@ -11,8 +12,8 @@ export interface RegistrationOptionsJson {
   attestation: "none";
   authenticatorSelection: { residentKey: "required"; requireResidentKey: true; userVerification: "required" };
   excludeCredentials: { type: "public-key"; id: string; transports?: string[] }[];
-  /** `email`: a code was emailed and `/passkey/register/verify` needs it. */
-  confirmation: "email" | "none";
+  /** What `/passkey/register/verify` needs next to the credential. With `email` the code was mailed. */
+  confirmation: Confirmation;
 }
 
 /** What `/passkey/login/options` and `/mfa/passkey/options` answer. */
