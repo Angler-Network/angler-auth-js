@@ -110,6 +110,13 @@ describe("confirming with a factor the account has", () => {
     assert.equal(sent().totpCode, "123456");
   });
 
+  test("a first password takes the mailed code", async () => {
+    auth.on("POST /password/change", stopUntil("code", "email", { status: "password_changed" }));
+    await client().changePassword({ newPassword: "a new password" }, { getConfirmationCode: () => "654321" });
+    assert.deepEqual(sent(), { newPassword: "a new password", code: "654321" });
+    await rejectsAsking(client().changePassword({ newPassword: "a new password" }));
+  });
+
   test("a confirmation this SDK does not know is an error, not a sent request", async () => {
     auth.on("POST /identities/unlink", { body: { status: "confirmation_required", confirmation: "carrier-pigeon" } });
     await rejectsAsking(client().unlinkIdentity("solana:abc"));
