@@ -241,8 +241,11 @@ export interface AuthClient {
   forgotPassword(input: { email: string; lang?: Language } & CaptchaInput): Promise<{ status: "sent" }>;
   /** Signs in and ends every other session. */
   resetPassword(input: { email: string; code: string; password: string }): Promise<SignInResult>;
-  /** Needs a sign-in from the last 15 minutes. */
-  changePassword(input: { currentPassword?: string; newPassword: string }): Promise<{ status: "password_changed" }>;
+  /**
+   * Needs a sign-in from the last 15 minutes. For an account's first password the service may mail a code:
+   * `getConfirmationCode` asks for it, and without it the call throws `confirmation_required`.
+   */
+  changePassword(input: { currentPassword?: string; newPassword: string }, options?: ConfirmationCallback): Promise<{ status: "password_changed" }>;
 
   // passwordless
   requestEmailCode(input: { email: string; lang?: Language } & CaptchaInput): Promise<{ status: "sent" }>;
@@ -658,7 +661,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     signIn: async (input) => changesSession(async () => post("/password/sign-in", await withCaptcha(input))),
     forgotPassword: async (input) => post("/password/forgot", await withCaptcha(input)),
     resetPassword: (input) => changesSession(() => post("/password/reset", input)),
-    changePassword: (input) => post("/password/change", input),
+    changePassword: (input, opts = {}) => confirmed<{ status: "password_changed" }>("/password/change", input, opts),
 
     requestEmailCode: async (input) => post("/email-code/send", await withCaptcha(input)),
     verifyEmailCode: (input) => changesSession(() => post("/email-code/verify", input)),
