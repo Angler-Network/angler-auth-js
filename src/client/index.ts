@@ -495,25 +495,23 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   const required = () => new AuthError({ status: 0, code: "confirmation_required" });
 
   /** What goes back with the same body: the mailed code, or a factor of an account without a verified address. */
-  async function proofFor(confirmation: unknown, callback: RecoveryCallback): Promise<Record<string, unknown>> {
+  async function proofFor(confirmation: unknown, callback: RecoveryCallback, recovery: boolean): Promise<Record<string, unknown>> {
     if (confirmation === "email") return { code: await emailedCode(callback) };
     if (confirmation !== "passkey" && confirmation !== "totp") throw required();
-    if (callback.recoveryCode) return { recoveryCode: callback.recoveryCode };
+    // A caller may pass one object to every call: the service takes no recovery code on a link.
+    if (recovery && callback.recoveryCode) return { recoveryCode: callback.recoveryCode };
     if (confirmation === "passkey") return { assertion: await getAssertion("/mfa/passkey/confirm/options") };
     const totpCode = await callback.getTotpCode?.();
     if (typeof totpCode !== "string" || totpCode === "") throw required();
     return { totpCode };
   }
 
-  /** A caller may pass one object to every call: a link must not send the recovery code the service would refuse. */
-  const withoutRecovery = ({ recoveryCode: _, ...callback }: RecoveryCallback): ConfirmationCallback => callback;
-
   /** Posts `body`, and once more with the proof when the service asks for one. */
-  async function confirmed<T>(path: string, body: Record<string, unknown>, callback: RecoveryCallback): Promise<T> {
+  async function confirmed<T>(path: string, body: Record<string, unknown>, callback: RecoveryCallback, recovery = false): Promise<T> {
     const answer = await post<T>(path, body);
     const confirmation = asked(answer);
     if (confirmation === undefined) return answer;
-    const again = await post<T>(path, { ...body, ...(await proofFor(confirmation, callback)) });
+    const again = await post<T>(path, { ...body, ...(await proofFor(confirmation, callback, recovery)) });
     if (asked(again) !== undefined) throw new AuthError({ status: 200, code: "confirmation_required" });
     return again;
   }
@@ -556,7 +554,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
    * confirmation: the same body goes back with it, so the wallet or Telegram does not sign twice.
    */
   async function verifyLinkable<T>(path: string, payload: Record<string, unknown>, link: boolean, callback: ConfirmationCallback): Promise<T> {
-    return link ? confirmed<T>(path, { ...payload, link: true }, withoutRecovery(callback)) : post<T>(path, payload);
+    return link ? confirmed<T>(path, { ...payload, link: true }, callback) : post<T>(path, payload);
   }
 
   // --- SIWS ---
@@ -650,7 +648,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
   }
 
   const unlink = (path: string, body: Record<string, unknown>, callback: RecoveryCallback): Promise<UnlinkResult> =>
-    changesSession(() => confirmed<UnlinkResult>(path, body, callback));
+    changesSession(() => confirmed<UnlinkResult>(path, body, callback, true));
 
   const oauthQuery = (redirect?: string) => (redirect ? `?redirect=${encodeURIComponent(redirect)}` : "");
 
@@ -668,7 +666,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
 
     oauthUrl: (provider, opts) => `${baseUrl}/oauth/${provider}${oauthQuery(opts?.redirect)}`,
     providers: async () => (await call<{ oauth: OAuthProvider[] }>("GET", "/providers")).oauth,
-    linkOAuth: (provider, opts = {}) => confirmed<{ url: string }>(`/oauth/${provider}/link`, opts.redirect ? { redirect: opts.redirect } : {}, withoutRecovery(opts)),
+    linkOAuth: (provider, opts = {}) => confirmed<{ url: string }>(`/oauth/${provider}/link`, opts.redirect ? { redirect: opts.redirect } : {}, opts),
     unlinkOAuth: (provider, opts = {}) => unlink(`/oauth/${provider}/unlink`, {}, opts),
     listIdentities: () => call("GET", "/identities"),
     unlinkIdentity: (id, opts = {}) => unlink("/identities/unlink", { id }, opts),
@@ -698,10 +696,11 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     async registerPasskey(opts = {}) {
       const json = await post<RegistrationOptionsJson>("/passkey/register/options", opts.lang ? { lang: opts.lang } : {});
       const container = credentialsContainer(options.credentials);
-      // A factor proves itself before the new passkey is made: a dismissed prompt then leaves none the service never heard of.
-      const factor = json.confirmation === "passkey" || json.confirmation === "totp" ? await proofFor(json.confirmation, opts) : undefined;
+      // The old passkey proves itself before the new one is made: a dismissed prompt then leaves none the service never
+      // heard of. A code is asked for after, so a slow prompt cannot expire it.
+      const factor = json.confirmation === "passkey" ? await proofFor(json.confirmation, opts, true) : undefined;
       const credential = await prompt(() => container.create({ publicKey: creationOptions(json) }));
-      const proof = factor ?? (json.confirmation === "none" ? {} : await proofFor(json.confirmation, opts));
+      const proof = factor ?? (json.confirmation === "none" ? {} : await proofFor(json.confirmation, opts, true));
       return post("/passkey/register/verify", {
         credential: registrationJson(credential),
         ...proof,
@@ -714,7 +713,7 @@ export function createAuthClient(options: AuthClientOptions): AuthClient {
     },
     async removePasskey(id, opts = {}) {
       const { confirmation } = await post<{ confirmation: Confirmation }>("/passkey/remove/options", opts.lang ? { lang: opts.lang } : {});
-      return post("/passkey/remove", { id, ...(confirmation === "none" ? {} : await proofFor(confirmation, opts)) });
+      return post("/passkey/remove", { id, ...(confirmation === "none" ? {} : await proofFor(confirmation, opts, true)) });
     },
 
     verifyTotp: (code) => changesSession(() => post("/mfa/verify", { code })),

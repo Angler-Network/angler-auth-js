@@ -87,6 +87,29 @@ describe("confirming with a factor the account has", () => {
     assert.equal(created, 0);
   });
 
+  test("a link call keeps a callback that is a method of a class", async () => {
+    auth.on("POST /oauth/google/link", stopUntil("code", "email", { url: "https://accounts.google.com/x" }));
+    class Prompter {
+      getConfirmationCode() {
+        return "654321";
+      }
+    }
+    await client().linkOAuth("google", new Prompter());
+    assert.equal(sent().code, "654321");
+  });
+
+  test("an authenticator code is asked for after the passkey prompt, so a slow prompt cannot expire it", async () => {
+    auth.on("POST /passkey/register/options", {
+      body: { challenge: "AQI", rp: { id: "angler.test", name: "Angler" }, user: { id: "AQ", name: "u", displayName: "u" }, pubKeyCredParams: [], excludeCredentials: [], confirmation: "totp" },
+    });
+    auth.on("POST /passkey/register/verify", { body: { status: "registered", id: "x", postQuantum: false } });
+    const order: string[] = [];
+    const slow = { create: async () => (order.push("passkey"), credentials.create!()) } as unknown as CredentialsContainer;
+    await createAuthClient({ baseUrl: auth.url, credentials: slow }).registerPasskey({ getTotpCode: () => (order.push("code"), "123456") });
+    assert.deepEqual(order, ["passkey", "code"]);
+    assert.equal(sent().totpCode, "123456");
+  });
+
   test("a confirmation this SDK does not know is an error, not a sent request", async () => {
     auth.on("POST /identities/unlink", { body: { status: "confirmation_required", confirmation: "carrier-pigeon" } });
     await rejectsAsking(client().unlinkIdentity("solana:abc"));
