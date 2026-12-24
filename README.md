@@ -187,6 +187,11 @@ await auth.registerPasskey({
 });
 ```
 
+An account without a verified email that has a second factor confirms with it instead, when it adds or removes a
+passkey, a wallet or a social account. The SDK asks for the passkey by itself. For an account with only an
+authenticator app, pass `getTotpCode`. For a lost device, pass `recoveryCode` to the passkey and unlink calls; a link call does not take it. Without a way to ask, the call throws
+`confirmation_required`.
+
 `registerPasskey` returns `recoveryCodes` for an account's first passkey: show them once. Under the strict
 policy any other sign-in then needs a second step: `verifyMfaWithPasskey`, or a code. A passkey signs in on its own and
 counts as two factors (`aal2`). A dismissed prompt throws `passkey_cancelled`.

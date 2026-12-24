@@ -77,12 +77,20 @@ export interface AccountInfo {
 /** `unknown` is a method of a kind this SDK does not know (a later service wrote it): show `label`, never rely on it to sign in. */
 export type SignInMethodKind = "email" | "password" | "oauth" | "wallet" | "solana" | "sui" | "starknet" | "telegram" | "unknown" | "passkey";
 
+/**
+ * What adding or removing a way in asks for next to the session: the mailed code (`email`), a factor of an account
+ * without a verified address (`passkey`, `totp`), or nothing.
+ */
+export type Confirmation = "email" | "passkey" | "totp" | "none";
+
 /** One way into the account, from `listIdentities`. `id` is what `unlinkIdentity` takes. */
 export interface SignInMethod {
   id: string;
   kind: SignInMethodKind;
   /** The provider, for `oauth`. */
   provider?: OAuthProvider;
+  /** For `passkey`: whether its key is ML-DSA-65. */
+  postQuantum?: boolean;
   /** What to show: the address, the wallet address, a Telegram user, a passkey's name. */
   label: string;
   createdAt: string | null;
